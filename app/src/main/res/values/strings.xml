@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">FN Switcher</string>
+    <string name="app_title_long">K400+ FN Key Mode Switcher</string>
+    <string name="app_description_main">Easily toggle the Function (FN) key behavior on your Logitech K400+ keyboard. Switch between standard function keys (F1-F12) and special media key actions.</string>
+    <string name="fn_lock_toggle_label">Enable Media Keys (FN Lock)</string>
+    <string name="fn_lock_status_enabled">Media key mode is active. Press F-keys for special actions.</string>
+    <string name="fn_lock_status_disabled">Standard F-key mode is active. Hold FN key for special actions.</string>
+    <string name="app_icon_description">App Icon</string>
+    <string name="fn_lock_enabled_desc">FN Lock Enabled</string>
+</resources>
