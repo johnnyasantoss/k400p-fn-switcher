@@ -13,11 +13,11 @@ import android.content.pm.PackageManager
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
-import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -67,10 +67,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Log.d("FnSwitcher", "onCreate: Activity created.")
         sharedPreferences = getSharedPreferences("FnLockPrefs", Context.MODE_PRIVATE)
 
         setContent {
-            FnLockApp(sharedPreferences)
+            FnLockApp(sharedPreferences) { checked ->
+                sharedPreferences.edit { putBoolean("fnLockState", checked) }
+                val targetDevice = findTargetDevice()
+                if (targetDevice != null) {
+                    onUsbHidDeviceConnected(targetDevice)
+                } else {
+                    Toast.makeText(this, "Keyboard not connected.", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
@@ -80,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
         usbReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                Log.d("FnSwitcher", "onReceive: Broadcast received. Action: ${intent?.action}")
                 val action = intent?.action
                 if (UsbManager.ACTION_USB_DEVICE_ATTACHED == action) {
                     val usbDevice: UsbDevice? =
@@ -91,10 +101,13 @@ class MainActivity : ComponentActivity() {
                         } else {
                             intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
                         }
-                    usbDevice?.let {
-                        device = it
-                        requestPermission(device)
-                        onUsbHidDeviceConnected()
+                    usbDevice?.let { connectedDevice ->
+                        Log.d(
+                            "FnSwitcher",
+                            "onReceive: USB device attached. DeviceName: ${connectedDevice.deviceName}, VendorId: ${connectedDevice.vendorId}, ProductId: ${connectedDevice.productId}"
+                        )
+
+                        onUsbHidDeviceConnected(connectedDevice)
                     }
                 } else if (UsbManager.ACTION_USB_DEVICE_DETACHED == action) {
                     Toast.makeText(context, "Device Detached", Toast.LENGTH_SHORT).show()
@@ -104,97 +117,63 @@ class MainActivity : ComponentActivity() {
     }
 
 
-    private fun onUsbHidDeviceConnected() {
+    private fun onUsbHidDeviceConnected(connectedDevice: UsbDevice) {
+        Log.d(
+            "FnSwitcher",
+            "onUsbHidDeviceConnected: Attempting to connect to HID device: ${connectedDevice.deviceName}."
+        )
         Toast.makeText(this, "Connected", Toast.LENGTH_SHORT).show()
         val isFnLockEnabled = sharedPreferences.getBoolean("fnLockState", false)
 
         val command = if (isFnLockEnabled) {
-            byteArrayOf(0x10, 0x01, 0x09, 0x19, 0x00, 0x00, 0x00)
+            Log.d("FnSwitcher", "onUsbHidDeviceConnected: Preparing command to enable Fn-lock.")
+            byteArrayOf(0x10, 0x01, 0x09, 0x19, 0x00, 0x00, 0x00) // Re-added 0x10
         } else {
-            byteArrayOf(0x10, 0x01, 0x09, 0x18, 0x01, 0x00, 0x00)
+            Log.d("FnSwitcher", "onUsbHidDeviceConnected: Preparing command to disable Fn-lock.")
+            byteArrayOf(0x10, 0x01, 0x09, 0x18, 0x01, 0x00, 0x00) // Re-added 0x10
         }
 
-        // Ensure the device is not null and you have permission
-        if (!usbManager.hasPermission(device)) {
-            Toast.makeText(this, "Permission denied for device", Toast.LENGTH_SHORT).show()
-            requestPermission(device) // Request permission if not granted
+        val reportId = 0x10
+
+        if (!usbManager.hasPermission(connectedDevice)) {
+            Log.d(
+                "FnSwitcher",
+                "onUsbHidDeviceConnected: Permission denied for device. Requesting permission."
+            )
+            requestPermission(connectedDevice)
             return
         }
+        Log.d("FnSwitcher", "onUsbHidDeviceConnected: Permission granted for device.")
 
-        val connection: UsbDeviceConnection? = usbManager.openDevice(device)
+        val connection: UsbDeviceConnection? = usbManager.openDevice(connectedDevice)
 
         if (connection == null) {
+            Log.e("FnSwitcher", "onUsbHidDeviceConnected: Failed to open device connection.")
             Toast.makeText(this, "Failed to open device connection", Toast.LENGTH_SHORT).show()
             return
         }
+        Log.d("FnSwitcher", "onUsbHidDeviceConnected: Device connection opened.")
 
-        // You'll need to know which interface and endpoint to use.
-        // This often comes from the device's documentation or by inspecting its descriptors.
-        // For HID devices, it's often the first interface (index 0).
-        val usbInterface: UsbInterface? = device.getInterface(0) // Assuming interface 0
 
-        if (usbInterface == null) {
-            Toast.makeText(this, "Could not get USB interface", Toast.LENGTH_SHORT).show()
-            connection.close()
-            return
-        }
+        for (i in 0 until connectedDevice.interfaceCount) {
+            val usbInterface: UsbInterface? = connectedDevice.getInterface(i)
+            Log.d("FnSwitcher", "Interface $i: ${usbInterface.toString()}")
 
-        // Claim the interface. This is necessary before sending/receiving data.
-        if (!connection.claimInterface(usbInterface, true)) {
-            Toast.makeText(this, "Could not claim interface", Toast.LENGTH_SHORT).show()
-            connection.close()
-            return
-        }
-
-        // Find the appropriate OUT endpoint.
-        // For HID report sending, it might be an interrupt OUT endpoint.
-        var outEndpoint: UsbEndpoint? = null
-        for (i in 0 until usbInterface.endpointCount) {
-            val endpoint = usbInterface.getEndpoint(i)
-            if (endpoint.type == UsbConstants.USB_ENDPOINT_XFER_INT &&
-                endpoint.direction == UsbConstants.USB_DIR_OUT
-            ) {
-                outEndpoint = endpoint
-                break
+            if (usbInterface == null) {
+                Toast.makeText(this, "Could not get USB interface", Toast.LENGTH_SHORT).show()
+                continue
             }
-        }
-        // As an alternative, for some HID devices, controlTransfer is used to send reports.
-        // If using controlTransfer, you might not need to find an explicit OUT endpoint above.
 
-        if (outEndpoint != null) {
-            // Using bulkTransfer or interrupt transfer
-            // The timeout is in milliseconds
-            val bytesSent = connection.bulkTransfer(outEndpoint, command, command.size, 5000)
-            if (bytesSent >= 0) {
-                Toast.makeText(this, "Command sent ($bytesSent bytes)", Toast.LENGTH_SHORT).show()
-                sendNotification(isFnLockEnabled)
-            } else {
-                Toast.makeText(this, "Error sending command", Toast.LENGTH_SHORT).show()
+            if (!connection.claimInterface(usbInterface, true)) {
+                Toast.makeText(this, "Could not claim interface", Toast.LENGTH_SHORT).show()
+                continue
             }
-        } else {
-            // Fallback or primary method: Try using controlTransfer for HID SET_REPORT
-            // For SET_REPORT (which is often what you do to send commands to HID devices):
-            //   requestType: UsbConstants.USB_TYPE_CLASS | UsbConstants.USB_DIR_OUT | UsbConstants.USB_INTERFACE_RECIPIENT_INTERFACE (0x21)
-            //   request: 0x09 (SET_REPORT for HID)
-            //   value: (Report ID << 8) | Report Type (Output) -> (0x00 << 8) | 0x02 for output report if not using report IDs, or specific ID
-            //   index: Interface number (e.g., usbInterface.id or 0)
-            //   buffer: your command
-            //   length: command.size
-            //   timeout: 5000
-            //
-            // The exact values for requestType, request, value, and index depend on your specific device's HID report descriptor
-            // and how it expects to receive commands.
-            // The command byteArrayOf(0x10, 0x01, 0x09, 0x19, 0x00, 0x00, 0x00) looks like a HID report.
-            // You might need to prepend a Report ID if your device uses them.
-            // A common value for `value` when sending an output report is 0x0200 (Report Type Output, Report ID 0).
-            // If your command already includes a Report ID as the first byte, it might be 0x0200 + report_id.
 
-            val requestType =
-                0x21 // UsbConstants.USB_TYPE_CLASS | UsbConstants.USB_DIR_OUT | UsbConstants.USB_INTERFACE_RECIPIENT_INTERFACE
-            val request = 0x09     // HID SET_REPORT
-            val value =
-                0x0200     // Report Type: Output, Report ID: 0 (Adjust if your device uses specific report IDs)
-            val interfaceIndex = usbInterface.id // or simply 0 if it's the first interface
+            // From SO post: use controlTransfer for single-endpoint devices
+            val requestType = 0x21 // HID class-specific request to an interface
+            val request = 0x09 // SET_REPORT
+            val value = 0x0200 // Report type (output) and report ID (0)
+            val interfaceIndex = usbInterface.id
 
             val bytesSent = connection.controlTransfer(
                 requestType,
@@ -205,54 +184,58 @@ class MainActivity : ComponentActivity() {
                 command.size,
                 5000
             )
+
             if (bytesSent >= 0) {
+                Log.d(
+                    "FnSwitcher",
+                    "onUsbHidDeviceConnected: Control transfer successful on interface $i. Bytes sent: $bytesSent"
+                )
                 Toast.makeText(
                     this,
                     "Command sent via controlTransfer ($bytesSent bytes)",
                     Toast.LENGTH_SHORT
                 ).show()
                 sendNotification(isFnLockEnabled)
+                connection.releaseInterface(usbInterface)
+                connection.close()
+                return
             } else {
-                Toast.makeText(
-                    this,
-                    "Error sending command via controlTransfer, code: $bytesSent",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Log.e(
+                    "FnSwitcher",
+                    "onUsbHidDeviceConnected: Error sending command via controlTransfer on interface $i. Bytes sent: $bytesSent"
+                )
             }
-        }
 
-        connection.releaseInterface(usbInterface)
+            connection.releaseInterface(usbInterface)
+        }
         connection.close()
     }
 
     private fun sendNotification(isFnLockEnabled: Boolean) {
+        Log.d(
+            "FnSwitcher",
+            "sendNotification: Preparing to send notification. FnLockEnabled: $isFnLockEnabled"
+        )
         if (ActivityCompat.checkSelfPermission(
                 this,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
         ) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    1
-                )
-            }
-            return
+            val notificationManager = NotificationManagerCompat.from(this)
+            val title = "K400+ Fn-Lock Set"
+            val text =
+                if (isFnLockEnabled) "Fn-lock enabled for media keys." else "Fn-lock disabled for media keys."
+
+            val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+
+            notificationManager.notify(1, builder.build())
+        } else {
+            Log.d("FnSwitcher", "sendNotification: Notification permission not granted.")
         }
-
-        val notificationManager = NotificationManagerCompat.from(this)
-        val title = "K400+ Fn-Lock Set"
-        val text =
-            if (isFnLockEnabled) "Fn-lock enabled for media keys." else "Fn-lock disabled for media keys."
-
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-
-        notificationManager.notify(1, builder.build())
     }
 
     private fun createNotificationChannel() {
@@ -271,29 +254,95 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Log.d("FnSwitcher", "onResume: Registering USB receiver and checking devices.")
         registerReceiver(usbReceiver, filter)
         checkConnectedDevices()
         createNotificationChannel()
+        requestNotificationPermission()
     }
 
     override fun onPause() {
         super.onPause()
+        Log.d("FnSwitcher", "onPause: Unregistering USB receiver.")
         unregisterReceiver(usbReceiver)
     }
 
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ActivityCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1
+                )
+            }
+        }
+    }
+
     private fun checkConnectedDevices() {
+        Log.d("FnSwitcher", "checkConnectedDevices: Checking for already connected devices.")
         val deviceList = usbManager.deviceList
         for (device in deviceList.values) {
             if (device.vendorId == 0x046d && device.productId == 0xc52b) {
-                requestPermission(device)
+                Log.d(
+                    "FnSwitcher",
+                    "checkConnectedDevices: Found target device."
+                )
+                if (!usbManager.hasPermission(device)) {
+                    Log.d("FnSwitcher", "checkConnectedDevices: Requesting permission for device.")
+                    requestPermission(device)
+                    // Do NOT call onUsbHidDeviceConnected here to prevent loop if permission is not granted immediately
+                } else {
+                    Log.d(
+                        "FnSwitcher",
+                        "checkConnectedDevices: Permission already granted. Proceeding with connection."
+                    )
+                    // onUsbHidDeviceConnected(device) // Removed to prevent loop on resume
+                }
             }
         }
     }
 
     private fun requestPermission(device: UsbDevice) {
-        val permissionIntent = PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION), 0)
+        Log.d(
+            "FnSwitcher",
+            "requestPermission: Requesting USB permission for device: ${device.deviceName}"
+        )
+
+        if (usbManager.hasPermission(device)) {
+            Log.d(
+                "FnSwitcher",
+                "requestPermission: Permission already granted for device: ${device.deviceName}"
+            )
+            return
+        }
+
+        val permissionIntent =
+            PendingIntent.getBroadcast(
+                this,
+                0,
+                Intent(ACTION_USB_PERMISSION),
+                PendingIntent.FLAG_IMMUTABLE
+            )
         usbManager.requestPermission(device, permissionIntent)
         Toast.makeText(this, "Device Attached, Awaiting Permission", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun findTargetDevice(): UsbDevice? {
+        Log.d("FnSwitcher", "findTargetDevice: Searching for K400+ device.")
+        val deviceList = usbManager.deviceList
+        for (device in deviceList.values) {
+            if (device.vendorId == 0x046d && device.productId == 0xc52b) {
+                Log.d("FnSwitcher", "findTargetDevice: K400+ device found: ${device.deviceName}")
+                return device
+            }
+        }
+        Log.d("FnSwitcher", "findTargetDevice: K400+ device not found.")
+        return null
     }
 
     companion object {
@@ -304,7 +353,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FnLockApp(sharedPreferences: SharedPreferences) {
+fun FnLockApp(sharedPreferences: SharedPreferences, onToggleChanged: (Boolean) -> Unit) {
     var isFnLockEnabled by remember {
         mutableStateOf(sharedPreferences.getBoolean("fnLockState", false))
     }
@@ -312,7 +361,7 @@ fun FnLockApp(sharedPreferences: SharedPreferences) {
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text(stringResource(id = R.string.app_name)) }, // Use your app_name string
+                title = { Text(stringResource(id = R.string.app_name)) },
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -324,22 +373,22 @@ fun FnLockApp(sharedPreferences: SharedPreferences) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(16.dp), // Overall padding for content
+                .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center // Center content vertically
+            verticalArrangement = Arrangement.Center
         ) {
 
             Icon(
-                painter = painterResource(id = R.drawable.ic_keyboard_settings), // Replace with your app icon
+                painter = painterResource(id = R.drawable.ic_keyboard_settings),
                 contentDescription = stringResource(R.string.app_icon_description),
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.height(64.dp) // Adjust size as needed
+                modifier = Modifier.height(64.dp)
             )
 
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = stringResource(R.string.app_title_long), // More descriptive title
+                text = stringResource(R.string.app_title_long),
                 style = MaterialTheme.typography.headlineSmall,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurface
@@ -351,7 +400,7 @@ fun FnLockApp(sharedPreferences: SharedPreferences) {
                 text = stringResource(R.string.app_description_main),
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 16.dp), // More padding for description
+                modifier = Modifier.padding(horizontal = 16.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
@@ -370,7 +419,7 @@ fun FnLockApp(sharedPreferences: SharedPreferences) {
                     Text(
                         text = stringResource(R.string.fn_lock_toggle_label),
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f), // Allow text to take available space
+                        modifier = Modifier.weight(1f),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.width(16.dp))
@@ -379,13 +428,12 @@ fun FnLockApp(sharedPreferences: SharedPreferences) {
                         onCheckedChange = { checked ->
                             isFnLockEnabled = checked
                             sharedPreferences.edit { putBoolean("fnLockState", checked) }
-                            // Optionally: Trigger the USB command send here if the device is connected
-                            // This might require passing a lambda from MainActivity or using a ViewModel
+                            onToggleChanged(checked)
                         },
                         thumbContent = if (isFnLockEnabled) {
                             {
                                 Icon(
-                                    painter = painterResource(id = R.drawable.ic_done), // Example icon
+                                    painter = painterResource(id = R.drawable.ic_done),
                                     contentDescription = stringResource(R.string.fn_lock_enabled_desc),
                                     tint = MaterialTheme.colorScheme.primary
                                 )
@@ -421,5 +469,7 @@ fun DefaultPreview() {
         }
     }
 
-    FnLockApp(previewSharedPreferences)
+    FnLockApp(previewSharedPreferences) { _ ->
+        // Do nothing for preview
+    }
 }
