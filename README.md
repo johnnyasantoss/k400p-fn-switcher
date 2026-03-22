@@ -8,16 +8,49 @@ This application provides a "set and forget" utility for Android users of the Lo
 
 ## How It Works
 
-The app uses Android's USB Host API to communicate directly with the keyboard's Unifying wireless dongle. It listens for the USB device connection and then sends a specially crafted HID report to the dongle to set the Fn-lock state based on your saved preference.
+The app uses Android's USB Host API to communicate directly with the keyboard's Unifying wireless dongle. It listens for USB device connection events and sends a specially crafted HID report to set the Fn-lock state based on your saved preference.
 
-The specific HID report data and logic are based on the excellent reverse-engineering work done by `h8man` for their C-based Windows utility, available here: [h8man/k400p-fn-lock-win](https://github.com/h8man/k400p-fn-lock-win).
+The HID report data and logic are based on the reverse-engineering work by [h8man/k400p-fn-lock-win](https://github.com/h8man/k400p-fn-lock-win).
 
 ## Building from Source
 
-1.  Clone this repository.
-2.  Open the project in Android Studio.
-3.  The project should build and run without any special configuration.
+### Prerequisites
+- Android Studio (latest stable recommended)
+- Android SDK with API 36 (compileSdk)
+- A device running Android 8.0 (API 26) or later with USB Host support
+
+### Command Line Build
+```bash
+./gradlew assembleDebug      # Debug APK
+./gradlew assembleRelease    # Release APK (requires signing)
+./gradlew clean              # Clean build artifacts
+```
+
+### Running Tests
+```bash
+./gradlew test                    # Unit tests
+./gradlew connectedAndroidTest    # Instrumented tests (requires device)
+```
+
+### Android Studio
+1. Clone this repository
+2. Open the project in Android Studio
+3. Sync Project with Gradle Files
+4. Run the 'app' configuration
+
+## Supported Devices
+
+| Device | Vendor ID | Product ID |
+|--------|-----------|------------|
+| Logitech K400 Plus Unifying Receiver | 0x046d | 0xc52b |
+
+## Architecture
+
+- **Single-activity** app with Jetpack Compose UI
+- **SharedPreferences** for persisting Fn-lock preference
+- **BroadcastReceiver** for USB device attach/detach events
+- **USB Host API** with `controlTransfer` for HID commands
 
 ## License
 
-This project is licensed under The Unlicense. See the `LICENSE` file for details.
+This project is licensed under The Unlicense. See the [LICENSE](LICENSE) file for details.
