@@ -21,9 +21,6 @@ import androidx.core.app.NotificationCompat
  * Foreground service that listens for K400+ plug/unplug, sends the Fn-lock HID
  * command based on the persisted preference, and shows a persistent notification
  * with a toggle action.
- *
- * The service survives Activity death, so plugging in the dongle while the app is
- * not in foreground still triggers the command send + notification update.
  */
 class FnLockService : Service() {
 
@@ -59,7 +56,7 @@ class FnLockService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d(TAG, "onStartCommand: action=${intent?.action}")
 
-        // Always promote to foreground immediately so we don't get killed
+        // Promote to foreground immediately
         startForeground(NOTIFICATION_ID, buildNotification())
 
         // If launched with a USB device extra, process it
@@ -91,7 +88,6 @@ class FnLockService : Service() {
 
     @Suppress("DEPRECATION")
     private fun registerReceivers() {
-        // USB device attach / detach
         usbDeviceReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 val action = intent?.action
@@ -126,7 +122,6 @@ class FnLockService : Service() {
             registerReceiver(usbDeviceReceiver, deviceFilter)
         }
 
-        // USB permission result
         permissionReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action == ACTION_USB_PERMISSION) {
@@ -155,7 +150,6 @@ class FnLockService : Service() {
             registerReceiver(permissionReceiver, permFilter)
         }
 
-        // Toggle action from notification
         toggleReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action == ACTION_TOGGLE) {
@@ -176,16 +170,15 @@ class FnLockService : Service() {
     // -------------------------------------------------------------------------
 
     private fun handleDeviceAttached(device: UsbDevice) {
-        Log.d(TAG, "K400+ attached: ${device.deviceName}")
+        Log.d(TAG, "K400+ attached: ${device.deviceName}, hasPermission=${usbManager.hasPermission(device)}")
         latestUsbDevice = device
 
-        val hasPerm = usbManager.hasPermission(device)
-        if (hasPerm) {
+        if (usbManager.hasPermission(device)) {
             sendCommandToDevice(device)
         } else {
+            Log.d(TAG, "No USB permission — requesting")
             requestPermission(device)
         }
-
         updateNotification()
     }
 
@@ -279,7 +272,6 @@ class FnLockService : Service() {
         val stateText = if (isFnLockEnabled) "F-keys are default" else "Media keys are default"
         val connectionText = if (deviceConnected) "K400+ connected" else "K400+ not connected"
 
-        // Toggle action
         val toggleIntent = Intent(ACTION_TOGGLE).setPackage(packageName)
         val toggleFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

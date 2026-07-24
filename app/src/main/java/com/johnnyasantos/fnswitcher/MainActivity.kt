@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Log.d("FnSwitcher", "onCreate: Activity created.")
         sharedPreferences = getSharedPreferences("FnLockPrefs", MODE_PRIVATE)
+        usbManager = getSystemService(USB_SERVICE) as UsbManager
 
         setContent {
             FnLockApp(sharedPreferences = sharedPreferences) { checked ->
@@ -70,29 +71,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        usbManager = getSystemService(USB_SERVICE) as UsbManager
         setupUsbReceivers()
         requestNotificationPermission()
         checkForConnectedDevice()
-
-        // If launched from USB_DEVICE_ATTACHED intent, start the foreground service
-        val attachedDevice = extractUsbDevice(intent)
-        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED && attachedDevice != null) {
-            Log.d("FnSwitcher", "Launched from USB_DEVICE_ATTACHED, starting service")
-            startServiceWithDevice(attachedDevice)
-        }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            extractUsbDevice(intent)?.let {
-                Log.d("FnSwitcher", "onNewIntent: USB_DEVICE_ATTACHED, starting service")
-                startServiceWithDevice(it)
-            }
-        }
-    }
+
+
 
     /**
      * Extracts the UsbDevice from a USB-related intent, or null if not present / not K400+.
