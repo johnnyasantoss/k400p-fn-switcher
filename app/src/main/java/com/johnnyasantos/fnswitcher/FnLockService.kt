@@ -231,8 +231,10 @@ class FnLockService : Service() {
 
         if (winningInterface >= 0) {
             Log.i(TAG, "Command SUCCESS on interface $winningInterface: $commandName")
+            showToast("Fn-Lock set to $commandName")
         } else {
             Log.e(TAG, "Command FAILED on all interfaces")
+            showToast("Fn-Lock: command failed")
         }
 
         updateNotification()
@@ -312,5 +314,14 @@ class FnLockService : Service() {
     private fun updateNotification() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    /**
+     * Shows a toast on the main thread. Safe to call from broadcast receivers.
+     */
+    private fun showToast(message: String) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 }
