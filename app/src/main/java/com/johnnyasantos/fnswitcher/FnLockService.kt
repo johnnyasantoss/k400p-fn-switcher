@@ -21,6 +21,11 @@ import androidx.core.app.NotificationCompat
  * Foreground service that listens for K400+ plug/unplug, sends the Fn-lock HID
  * command based on the persisted preference, and shows a persistent notification
  * with a toggle action.
+ *
+ * The K400+ keyboard cannot report its Fn-lock state back (SET_REPORT is write-only),
+ * so the app tracks the desired state locally in SharedPreferences under the key
+ * "mediaKeysEnabled" and re-sends it on every plug-in. The value is saved with
+ * .commit() (synchronous) so it is never lost if the process is killed.
  */
 class FnLockService : Service() {
 
@@ -42,6 +47,9 @@ class FnLockService : Service() {
         private const val ACTION_TOGGLE = "com.johnnyasantos.fnswitcher.TOGGLE"
         const val ACTION_START = "com.johnnyasantos.fnswitcher.START_SERVICE"
         const val EXTRA_DEVICE = "extra_device"
+        // true = Media keys are default (Fn-Lock OFF, press Fn for F-keys)
+        // false = F-keys are default (Fn-Lock ON, press Fn for media)
+        const val PREF_MEDIA_KEYS_ENABLED = "mediaKeysEnabled"
     }
 
     override fun onCreate() {
@@ -68,7 +76,7 @@ class FnLockService : Service() {
         }
         device?.let { handleDeviceAttached(it) }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -183,9 +191,11 @@ class FnLockService : Service() {
     }
 
     private fun handleDeviceDetached() {
-        Log.d(TAG, "K400+ detached")
+        Log.d(TAG, "K400+ detached — stopping service")
         latestUsbDevice = null
-        updateNotification()
+        // Stop the service so the notification disappears. State is already saved
+        // in SharedPreferences, so it will be re-sent on the next plug-in.
+        stopSelf()
     }
 
     private fun requestPermission(device: UsbDevice) {
@@ -201,11 +211,13 @@ class FnLockService : Service() {
 
     /**
      * Reads the persisted preference and sends the corresponding HID command.
+     * mediaKeysEnabled=true → Media keys default (COMMAND_MEDIA_DEFAULT)
+     * mediaKeysEnabled=false → F-keys default (COMMAND_FKEYS_DEFAULT)
      */
     private fun sendCommandToDevice(device: UsbDevice) {
-        val isFnLockEnabled = prefs.getBoolean("fnLockState", false)
-        val command = HidCommandHelper.getCommand(isFnLockEnabled)
-        val commandName = if (isFnLockEnabled) "F-keys default" else "Media default"
+        val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
+        val command = if (mediaKeysEnabled) HidCommandHelper.COMMAND_MEDIA_DEFAULT else HidCommandHelper.COMMAND_FKEYS_DEFAULT
+        val commandName = if (mediaKeysEnabled) "Media default" else "F-keys default"
 
         val connection = usbManager.openDevice(device)
         if (connection == null) {
@@ -229,11 +241,13 @@ class FnLockService : Service() {
     /**
      * Flips the persisted preference and, if a device is connected, sends the
      * new command. Called when the user taps the notification toggle.
+     * Uses .commit() (synchronous) to guarantee the state is persisted even if
+     * the process is killed immediately after.
      */
     private fun flipPreferenceAndSend() {
-        val current = prefs.getBoolean("fnLockState", false)
+        val current = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val newVal = !current
-        prefs.edit().putBoolean("fnLockState", newVal).apply()
+        prefs.edit().putBoolean(PREF_MEDIA_KEYS_ENABLED, newVal).commit()
         Log.d(TAG, "Toggled preference: $current -> $newVal")
 
         // If device connected (and permission granted), send immediately
@@ -266,10 +280,11 @@ class FnLockService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val isFnLockEnabled = prefs.getBoolean("fnLockState", false)
+        val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val deviceConnected = latestUsbDevice != null
 
-        val stateText = if (isFnLockEnabled) "F-keys are default" else "Media keys are default"
+        // Show the CURRENT state clearly
+        val stateText = if (mediaKeysEnabled) "Media keys are default" else "F-keys are default"
         val connectionText = if (deviceConnected) "K400+ connected" else "K400+ not connected"
 
         val toggleIntent = Intent(ACTION_TOGGLE).setPackage(packageName)
@@ -280,7 +295,8 @@ class FnLockService : Service() {
         }
         val togglePendingIntent = PendingIntent.getBroadcast(this, 1, toggleIntent, toggleFlags)
 
-        val toggleLabel = if (isFnLockEnabled) "Switch to Media" else "Switch to F-keys"
+        // Label shows what the toggle WILL switch to
+        val toggleLabel = if (mediaKeysEnabled) "Switch to F-keys" else "Switch to Media"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_keyboard_settings)

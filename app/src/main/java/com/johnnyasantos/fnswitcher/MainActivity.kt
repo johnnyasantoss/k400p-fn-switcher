@@ -220,8 +220,9 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FnLockApp(sharedPreferences: SharedPreferences, onToggleChanged: (Boolean) -> Unit) {
-    var isFnLockEnabled by remember {
-        mutableStateOf(sharedPreferences.getBoolean("fnLockState", false))
+    // mediaKeysEnabled: true = media keys default (Fn-Lock OFF), false = F-keys default (Fn-Lock ON)
+    var mediaKeysEnabled by remember {
+        mutableStateOf(sharedPreferences.getBoolean("mediaKeysEnabled", false))
     }
 
     Scaffold(
@@ -290,13 +291,14 @@ fun FnLockApp(sharedPreferences: SharedPreferences, onToggleChanged: (Boolean) -
                     )
                     Spacer(modifier = Modifier.width(16.dp))
                     Switch(
-                        checked = isFnLockEnabled,
+                        checked = mediaKeysEnabled,
                         onCheckedChange = { checked ->
-                            isFnLockEnabled = checked
-                            sharedPreferences.edit { putBoolean("fnLockState", checked) }
+                            mediaKeysEnabled = checked
+                            // Use commit() so state is never lost if process is killed
+                            sharedPreferences.edit().putBoolean("mediaKeysEnabled", checked).commit()
                             onToggleChanged(checked)
                         },
-                        thumbContent = if (isFnLockEnabled) {
+                        thumbContent = if (mediaKeysEnabled) {
                             {
                                 Icon(
                                     painter = painterResource(id = R.drawable.ic_done),
@@ -314,7 +316,7 @@ fun FnLockApp(sharedPreferences: SharedPreferences, onToggleChanged: (Boolean) -
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = if (isFnLockEnabled) stringResource(R.string.fn_lock_status_enabled)
+                text = if (mediaKeysEnabled) stringResource(R.string.fn_lock_status_enabled)
                 else stringResource(R.string.fn_lock_status_disabled),
                 style = MaterialTheme.typography.labelMedium,
                 textAlign = TextAlign.Center,
