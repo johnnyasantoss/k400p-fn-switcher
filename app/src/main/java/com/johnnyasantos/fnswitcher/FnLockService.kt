@@ -90,17 +90,13 @@ class FnLockService : Service() {
 
     override fun onDestroy() {
         Log.d(TAG, "Service onDestroy")
+        handler.removeCallbacksAndMessages(null)
         permissionPendingIntent?.cancel()
         usbDeviceReceiver?.let { unregisterReceiver(it) }
         permissionReceiver?.let { unregisterReceiver(it) }
         toggleReceiver?.let { unregisterReceiver(it) }
         super.onDestroy()
     }
-
-    // -------------------------------------------------------------------------
-    //  Receivers
-    // -------------------------------------------------------------------------
-
     @Suppress("DEPRECATION")
     private fun registerReceivers() {
         usbDeviceReceiver = object : BroadcastReceiver() {
@@ -189,12 +185,12 @@ class FnLockService : Service() {
         latestUsbDevice = device
 
         if (usbManager.hasPermission(device)) {
-            sendCommandToDevice(device)
+            sendCommandToDevice(device) // this calls showFeedback which updates the notification
         } else {
             Log.d(TAG, "No USB permission — requesting")
             requestPermission(device)
+            updateNotification() // only update here since requestPermission doesn't show feedback
         }
-        updateNotification()
     }
 
     private fun handleDeviceDetached() {
@@ -230,11 +226,12 @@ class FnLockService : Service() {
     private fun sendCommandToDevice(device: UsbDevice) {
         val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val command = if (mediaKeysEnabled) HidCommandHelper.COMMAND_MEDIA_DEFAULT else HidCommandHelper.COMMAND_FKEYS_DEFAULT
-        val commandName = if (mediaKeysEnabled) "Media default" else "F-keys default"
+        val commandName = if (mediaKeysEnabled) "Media keys mode" else "F-keys mode"
 
         val connection = usbManager.openDevice(device)
         if (connection == null) {
             Log.e(TAG, "Failed to open device connection")
+            showFeedback("Fn-Lock: failed to connect")
             return
         }
 
@@ -244,13 +241,11 @@ class FnLockService : Service() {
 
         if (winningInterface >= 0) {
             Log.i(TAG, "Command SUCCESS on interface $winningInterface: $commandName")
-            showToast("Fn-Lock set to $commandName")
+            showFeedback("Fn-Lock set to $commandName")
         } else {
             Log.e(TAG, "Command FAILED on all interfaces")
-            showToast("Fn-Lock: command failed")
+            showFeedback("Fn-Lock: command failed")
         }
-
-        updateNotification()
     }
 
     /**
@@ -263,16 +258,20 @@ class FnLockService : Service() {
         val current = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val newVal = !current
         prefs.edit().putBoolean(PREF_MEDIA_KEYS_ENABLED, newVal).commit()
+        val commandName = if (newVal) "Media keys mode" else "F-keys mode"
         Log.d(TAG, "Toggled preference: $current -> $newVal")
 
         // If device connected (and permission granted), send immediately
         latestUsbDevice?.let { dev ->
             if (usbManager.hasPermission(dev)) {
                 sendCommandToDevice(dev)
+            } else {
+                showFeedback("Fn-Lock: permission needed")
             }
+        } ?: run {
+            // No device connected — still save preference for next plug-in
+            showFeedback("Fn-Lock set to $commandName")
         }
-
-        updateNotification()
     }
 
     // -------------------------------------------------------------------------
@@ -329,12 +328,31 @@ class FnLockService : Service() {
         nm.notify(NOTIFICATION_ID, buildNotification())
     }
 
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
     /**
-     * Shows a toast on the main thread. Safe to call from broadcast receivers.
+     * Briefly shows feedback in the notification text, then reverts to the
+     * standard state display. More reliable than Toast on Android 12+ where
+     * background toasts are suppressed.
      */
-    private fun showToast(message: String) {
-        android.os.Handler(android.os.Looper.getMainLooper()).post {
-            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
-        }
+    private fun showFeedback(message: String) {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
+        val stateText = if (mediaKeysEnabled) "Media keys are default" else "F-keys are default"
+
+        // Show feedback message
+        val feedbackNotification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_keyboard_settings)
+            .setContentTitle(message)
+            .setContentText("Fn-Lock: $stateText")
+            .setOngoing(true)
+            .setOnlyAlertOnce(false)
+            .setPriority(NotificationCompat.PRIORITY_HIGH) // heads-up for visibility
+            .build()
+        nm.notify(NOTIFICATION_ID, feedbackNotification)
+
+        // Revert to standard notification after 2 seconds
+        handler.postDelayed({ updateNotification() }, 2000)
     }
+
 }
