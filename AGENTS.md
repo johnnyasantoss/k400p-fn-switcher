@@ -121,33 +121,35 @@ Fn-Lock OFF (Media default):  {0x10, 0x01, 0x09, 0x18, 0x01, 0x00, 0x00}
 - Byte 0: Report ID (`0x10`)
 - Bytes 1-6: Command data
 
-### controlTransfer Parameters
+### controlTransfer Parameters (verified working)
 | Parameter | Value | Meaning |
 |-----------|-------|---------|
-| `requestType` | `0x21` | HOST→DEVICE (0x0) \| HID (0x01) \| INTERFACE (0x02) |
+| `requestType` | `0x21` | HOST→DEVICE \| CLASS \| INTERFACE |
 | `request` | `0x09` | SET_REPORT (HID specific) |
 | `wValue` | `0x0210` | (reportType=2 << 8) \| reportID=0x10 |
 | `wIndex` | interface ID | The HID interface ID |
-| `data` | 6 bytes | Command without Report ID |
+| `data` | **7 bytes** | **Full report INCLUDING Report ID** |
 | `timeout` | 5000ms | Standard timeout |
 
-### Finding the Correct Interface
-- HID interfaces have class = `USB_CLASS_HID` (3)
-- K400+ typically has 3 interfaces:
-  - Interface 0: Keyboard (class 3, subclass 1, protocol 1)
-  - Interface 1: HID interface for vendor commands (class 3, subclass 0, protocol 0)
-  - Interface 2: Mouse/Touchpad (class 3, subclass 1, protocol 2)
-- **Target**: Interface with class=3, subclass=0, protocol=0
+**CRITICAL**: Android's `controlTransfer` does NOT auto-strip the Report ID from the buffer
+(unlike Linux `hidraw`/`os.write` which does). The data buffer MUST contain the full 7-byte
+report `{0x10, ...}` with report ID `0x10` as the first byte, **AND** `wValue must encode
+the same report ID (`0x0210`). Both must be present simultaneously.
 
-## Git Workflow
+### Verified Implementation
+The working implementation lives in:
+- `app/src/main/java/com/johnnyasantos/fnswitcher/HidCommandHelper.kt` — command construction + USB transfer
+- `app/src/main/java/com/johnnyasantos/fnswitcher/MainActivity.kt` — USB broadcast receivers, permission flow
 
-### Branch Naming
-- `feature/*` - new features (e.g., `feature/add-settings-screen`)
-- `fix/*` - bug fixes (e.g., `fix/usb-permission-crash`)
-- `refactor/*` - code improvements
-
-### Commits
-- Use imperative mood: "Add feature" not "Added feature"
+**Key lessons learned:**
+1. **Never auto-send on every `onResume()`** — this causes an infinite loop if permission is already
+   granted and the device is connected. Only send once on device attach or explicit switch toggle.
+2. **The C reference matches by `usage_page=0xFF00, usage=1`** which Android's API does NOT expose.
+   The workaround is to try all HID interfaces on the device.
+3. **USB device filter** in `res/xml/usb_device_filter.xml` must use **decimal** vendor/product IDs
+   (e.g. `vendor-id="1133" product-id="50475"`), not hex — some Android versions don't parse hex here.
+4. **Permission dialog only shows once** — after granting, `checkForConnectedDevice()` must detect
+   the already-granted permission and not re-request (which would silently fail).
 - Keep commits focused and small
 - Reference issues when applicable
 

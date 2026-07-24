@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbInterface
@@ -66,13 +65,8 @@ class MainActivity : ComponentActivity() {
     private var usbPermissionReceiver: BroadcastReceiver? = null
     private var permissionPendingIntent: PendingIntent? = null
 
-
     companion object {
         private const val ACTION_USB_PERMISSION = "com.johnnyasantos.fnswitcher.USB_PERMISSION"
-
-        // Vendor and Product ID for Logitech K400 Plus
-        private const val K400P_VENDOR_ID = 0x046d  // From C code: int k400p_vid = 0x046d;
-        private const val K400P_PRODUCT_ID = 0xc52b // From C code: int k400p_pid = 0xc52b;
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -159,7 +153,7 @@ class MainActivity : ComponentActivity() {
         }
 
         device?.let {
-            if (it.vendorId == K400P_VENDOR_ID && it.productId == K400P_PRODUCT_ID) {
+            if (HidCommandHelper.isK400Plus(it)) {
                 if (UsbManager.ACTION_USB_DEVICE_ATTACHED == action) {
                     Log.d("FnSwitcher", "K400+ attached: ${it.deviceName}")
                     if (usbManager.hasPermission(it)) {
@@ -198,7 +192,7 @@ class MainActivity : ComponentActivity() {
                             "FnSwitcher",
                             "Permission granted for ${it.deviceName} via broadcast."
                         )
-                        if (it.vendorId == K400P_VENDOR_ID && it.productId == K400P_PRODUCT_ID) {
+                        if (HidCommandHelper.isK400Plus(it)) {
                             onUsbHidDeviceConnected(it)
                         }
                     } else {
@@ -230,9 +224,7 @@ class MainActivity : ComponentActivity() {
 
     private fun findTargetDevice(): UsbDevice? {
         val deviceList: HashMap<String, UsbDevice> = usbManager.deviceList
-        return deviceList.values.find { device ->
-            device.vendorId == K400P_VENDOR_ID && device.productId == K400P_PRODUCT_ID
-        }
+        return deviceList.values.find { device -> HidCommandHelper.isK400Plus(device) }
     }
 
 
@@ -244,6 +236,8 @@ class MainActivity : ComponentActivity() {
             if (!usbManager.hasPermission(device)) {
                 Log.d("FnSwitcher", "Device found but no permission. Requesting...")
                 requestUsbPermission(device)
+            } else {
+                Log.d("FnSwitcher", "Device found, permission already granted. Not auto-sending (user can toggle).")
             }
         } ?: Log.d("FnSwitcher", "No K400+ device found connected on startup.")
     }
@@ -256,26 +250,9 @@ class MainActivity : ComponentActivity() {
         val isFnLockEnabled = sharedPreferences.getBoolean("fnLockState", false)
         Log.d("FnSwitcher", "Current FnLock state from SharedPreferences: $isFnLockEnabled")
 
-        // Commands from C implementation (7 bytes including Report ID 0x10)
-        // k400p_seq_fkeys_on = {0x10, 0x01, 0x09, 0x19, 0x00, 0x00, 0x00} -> F-keys default
-        // k400p_seq_fkeys_off = {0x10, 0x01, 0x09, 0x18, 0x01, 0x00, 0x00} -> Media keys default
-        val commandFnLockOff = byteArrayOf(0x10, 0x01, 0x09, 0x19, 0x00, 0x00, 0x00)
-        val commandFnLockOn = byteArrayOf(0x10, 0x01, 0x09, 0x18, 0x01, 0x00, 0x00)
-
-        val command = if (isFnLockEnabled) {
-            Log.d("FnSwitcher", "Preparing command to ENABLE Fn-lock (media keys default).")
-            commandFnLockOn
-        } else {
-            Log.d("FnSwitcher", "Preparing command to DISABLE Fn-lock (standard F-keys default).")
-            commandFnLockOff
-        }
-
-        // --- USB Control Transfer Parameters for SET_REPORT ---
-        // requestType: HOST→DEVICE(0x0) | HID(0x1) | INTERFACE(0x2) = 0x21
-        val requestType = 0x21
-        val request = 0x09      // SET_REPORT (HID specific request)
-        // wValue: (Report Type << 8) | Report ID = (0x02 << 8) | 0x10 = 0x0210
-        val value = 0x0210
+        val command = HidCommandHelper.getCommand(isFnLockEnabled)
+        val commandName = if (isFnLockEnabled) "Function Keys (Fn-Lock ON)" else "Media Keys (Fn-Lock OFF)"
+        Log.d("FnSwitcher", "Preparing command for $commandName: ${command.joinToString { "0x${(it.toInt() and 0xFF).toString(16).padStart(2, '0')}" }}")
 
         val connection: UsbDeviceConnection? = usbManager.openDevice(connectedDevice)
         if (connection == null) {
@@ -285,103 +262,31 @@ class MainActivity : ComponentActivity() {
         }
         Log.d("FnSwitcher", "Device connection opened.")
 
-        var commandSentSuccessfully = false
-        // Iterate through interfaces to find the correct HID interface
-        // The C code targets usage_page=65280 (0xFF00) and usage=1.
-        // This often corresponds to one of the first few interfaces.
-        for (i in 0 until connectedDevice.interfaceCount) {
-            val usbInterface: UsbInterface? = connectedDevice.getInterface(i)
-            if (usbInterface == null) {
-                Log.w("FnSwitcher", "Could not get interface $i")
-                continue
-            }
-            Log.d(
-                "FnSwitcher",
-                "Interface $i: ID=${usbInterface.id}, Class=${usbInterface.interfaceClass}, Subclass=${usbInterface.interfaceSubclass}, Protocol=${usbInterface.interfaceProtocol}"
-            )
-
-            // Heuristic: HID interfaces are often class 3.
-            // Logitech devices often use interface 0 or 1 for these custom commands.
-            // For K400+, the relevant interface for these commands is often Interface 1
-            // which has class 3 (HID), subclass 0, protocol 0.
-            // Interface 0 might be keyboard (class 3, subclass 1, protocol 1)
-            // Interface 2 might be mouse/touchpad (class 3, subclass 1, protocol 2)
-            // We are looking for the interface that accepts the SET_REPORT with these vendor-defined reports.
-            // Let's try to be specific if possible, or try broadly on HID interfaces.
-            // If we knew the exact usagePage and usage for this interface from device descriptors,
-            // we could be more specific. For now, let's try on interfaces that look like HID.
-            if (usbInterface.interfaceClass == UsbConstants.USB_CLASS_HID) {
-                Log.d("FnSwitcher", "Attempting to claim HID interface $i (ID: ${usbInterface.id})")
-                if (!connection.claimInterface(usbInterface, true)) {
-                    Log.e("FnSwitcher", "Could not claim interface $i.")
-                    Toast.makeText(this, "Could not claim K400+ interface $i", Toast.LENGTH_SHORT)
-                        .show()
-                    continue // Try next interface
-                }
-                Log.d("FnSwitcher", "Interface $i claimed.")
-
-                // wIndex for controlTransfer is the interface number (ID)
-                val interfaceIndex = usbInterface.id
-
-                Log.d(
-                    "FnSwitcher", "Sending SET_REPORT to Interface $i (ID: $interfaceIndex): " +
-                    "ReqType=0x${requestType.toString(16)}, " +
-                    "Req=0x${request.toString(16)}, " +
-                    "Val=0x${value.toString(16)}, " +
-                    "Cmd=${command.joinToString { "0x" + it.toString(16) }}"
-                )
-
-                val bytesSent = connection.controlTransfer(
-                    requestType,
-                    request,
-                    value,
-                    interfaceIndex, // Use the actual interface ID/number
-                    command,
-                    command.size,
-                    5000 // Timeout in milliseconds
-                )
-
-                if (bytesSent >= 0) {
-                    Log.i(
-                        "FnSwitcher",
-                        "Control transfer successful on interface $i. Bytes sent: $bytesSent. Command for FnLock ${if (isFnLockEnabled) "ON" else "OFF"} sent."
-                    )
-                    Toast.makeText(
-                        this,
-                        "K400+ Fn-Lock set to ${if (isFnLockEnabled) "Media Keys" else "Function Keys"}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    sendNotification(isFnLockEnabled)
-                    commandSentSuccessfully = true
-                    connection.releaseInterface(usbInterface) // Release and break since command was sent
-                    break // Exit loop once command is successfully sent
-                } else {
-                    Log.e(
-                        "FnSwitcher",
-                        "Error sending command via controlTransfer on interface $i. Result: $bytesSent. Error: ${connection.fileDescriptor} / ${connection.rawDescriptors}"
-                    )
-                    Toast.makeText(
-                        this,
-                        "Error sending to K400+ on interface $i (code: $bytesSent)",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    connection.releaseInterface(usbInterface) // Release interface even on error before trying next
-                }
-            }
+        val hidInterfaces = HidCommandHelper.getAllHidInterfaces(connectedDevice)
+        if (hidInterfaces.isEmpty()) {
+            Log.e("FnSwitcher", "No HID interfaces found on device.")
+            Toast.makeText(this, "K400+: no HID interface found", Toast.LENGTH_LONG).show()
+            connection.close()
+            return
         }
+
+        val winningInterface = HidCommandHelper.sendFnLockCommand(connection, hidInterfaces, command)
 
         connection.close()
         Log.d("FnSwitcher", "Device connection closed.")
 
-        if (!commandSentSuccessfully) {
-            Log.e("FnSwitcher", "Failed to send command to any suitable interface.")
-            // Toast.makeText(this, "K400+: Failed to send command.", Toast.LENGTH_LONG).show() // This might be too noisy if it happens often
+        if (winningInterface >= 0) {
+            Log.i("FnSwitcher", "Control transfer SUCCESS on interface $winningInterface. $commandName")
+            Toast.makeText(this, "K400+ Fn-Lock set to $commandName (iface $winningInterface)", Toast.LENGTH_LONG).show()
+            sendNotification(isFnLockEnabled)
+        } else {
+            Log.e("FnSwitcher", "Failed to send command to ANY HID interface.")
+            Toast.makeText(this, "K400+: command failed on all interfaces", Toast.LENGTH_LONG).show()
         }
     }
 
 
     private fun sendNotification(isFnLockEnabled: Boolean) {
-        Log.d("FnSwitcher", "sendNotification: FnLockEnabled: $isFnLockEnabled")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ActivityCompat.checkSelfPermission(
                 this,
@@ -399,10 +304,13 @@ class MainActivity : ComponentActivity() {
             if (isFnLockEnabled) "Media keys are now default." else "Standard F-keys are now default."
 
         val builder = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(R.drawable.ic_keyboard_settings) // Use your new icon
+            .setSmallIcon(R.drawable.ic_keyboard_settings)
             .setContentTitle(title)
             .setContentText(text)
-            .setPriority(NotificationCompat.PRIORITY_LOW) // Low priority for status updates
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVibrate(longArrayOf(0, 300, 100, 300))
+            .setAutoCancel(true)
 
         try {
             notificationManager.notify(1, builder.build())
@@ -416,7 +324,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val name = "Fn Lock Status" // More descriptive
             val descriptionText = "Notifications for Logitech K400+ Fn Lock status changes"
-            val importance = NotificationManager.IMPORTANCE_LOW // Use LOW for less intrusive status
+            val importance = NotificationManager.IMPORTANCE_HIGH
             val channel = NotificationChannel(channelId, name, importance).apply {
                 description = descriptionText
             }
