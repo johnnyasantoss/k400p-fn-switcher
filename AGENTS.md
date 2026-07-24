@@ -102,14 +102,15 @@ kotlinx.* imports         # Kotlin extensions
 - **SharedPreferences** for persisting user's Fn-lock preference (`fnLockState` boolean)
 - **Foreground service** (`FnLockService`) survives Activity death — plugging in the
   dongle while the app is not in foreground still triggers the HID command send
+- **Transparent launch activity** (`UsbAttachActivity`) — invisibly launched by
+  `USB_DEVICE_ATTACHED`, starts the foreground service, and finishes after the
+  service enters foreground (Android 14 FGS restrictions require the launching app
+  to be in foreground)
 - **Persistent notification** with a toggle action lets user flip Fn-lock without
   opening the full app
 - **BroadcastReceiver** (in both Activity and Service) listens for
   `USB_DEVICE_ATTACHED/DETACHED` intents
 - **UI toggle** serves as both preference configuration and manual trigger
-- `launchMode="singleTop"` on MainActivity so `onNewIntent` fires on re-launch from
-  USB device attach (avoids duplicate activity instances)
-## USB/HID Technical Details (from h8man/k400p-fn-lock-win)
 
 ### Device Identification
 | Parameter | Value | Source |
@@ -194,3 +195,9 @@ Managed via `gradle/libs.versions.toml` (version catalog):
    on device attach and by the notification toggle — survives unplug/plug cycles
 8. The notification toggle broadcasts `ACTION_TOGGLE` which the service receives
    and flips the preference + re-sends the command
+9. Foreground service type is `dataSync` (not `connectedDevice`) — `connectedDevice`
+   would require holding USB permission at FGS start, which fails on cold start
+10. `UsbAttachActivity` uses a transparent theme so no UI ever flashes when the
+    dongle is plugged in; it exits after the service enters foreground
+11. `FnLockService` is sticky — it keeps running (showing the notification) until
+    the user swipes it away or the system reclaims it
