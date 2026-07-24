@@ -22,10 +22,9 @@ import androidx.core.app.NotificationCompat
  * command based on the persisted preference, and shows a persistent notification
  * with a toggle action.
  *
- * The K400+ keyboard cannot report its Fn-lock state back (SET_REPORT is write-only),
- * so the app tracks the desired state locally in SharedPreferences under the key
- * "mediaKeysEnabled" and re-sends it on every plug-in. The value is saved with
- * .commit() (synchronous) so it is never lost if the process is killed.
+ * Permission flow: UsbPermissionReceiver (manifest-declared) handles USB permission
+ * grants and starts this service with the device. This service only needs to handle
+ * the "already have permission" and "toggle" cases.
  */
 class FnLockService : Service() {
 
@@ -33,11 +32,10 @@ class FnLockService : Service() {
     private lateinit var prefs: SharedPreferences
 
     private var usbDeviceReceiver: BroadcastReceiver? = null
-    private var permissionReceiver: BroadcastReceiver? = null
     private var toggleReceiver: BroadcastReceiver? = null
-    private var permissionPendingIntent: PendingIntent? = null
 
     private var latestUsbDevice: UsbDevice? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
     companion object {
         private const val TAG = "FnLockService"
@@ -45,12 +43,9 @@ class FnLockService : Service() {
         private const val CHANNEL_FEEDBACK_ID = "FnLockFeedbackChannel"
         private const val NOTIFICATION_ID = 42
         private const val NOTIFICATION_FEEDBACK_ID = 43
-        private const val ACTION_USB_PERMISSION = "com.johnnyasantos.fnswitcher.USB_PERMISSION"
         private const val ACTION_TOGGLE = "com.johnnyasantos.fnswitcher.TOGGLE"
         const val ACTION_START = "com.johnnyasantos.fnswitcher.START_SERVICE"
         const val EXTRA_DEVICE = "extra_device"
-        // true = Media keys are default (Fn-Lock OFF, press Fn for F-keys)
-        // false = F-keys are default (Fn-Lock ON, press Fn for media)
         const val PREF_MEDIA_KEYS_ENABLED = "mediaKeysEnabled"
     }
 
@@ -80,7 +75,7 @@ class FnLockService : Service() {
         device?.let {
             handleDeviceAttached(it)
         } ?: run {
-            // No device in intent — scan for a connected K400+ (cold start synthetic launch)
+            // No device in intent — scan for a connected K400+
             val found = usbManager.deviceList.values.firstOrNull { HidCommandHelper.isK400Plus(it) }
             found?.let { handleDeviceAttached(it) }
         }
@@ -93,14 +88,18 @@ class FnLockService : Service() {
     override fun onDestroy() {
         Log.d(TAG, "Service onDestroy")
         handler.removeCallbacksAndMessages(null)
-        permissionPendingIntent?.cancel()
         usbDeviceReceiver?.let { unregisterReceiver(it) }
-        permissionReceiver?.let { unregisterReceiver(it) }
         toggleReceiver?.let { unregisterReceiver(it) }
         super.onDestroy()
     }
+
+    // -------------------------------------------------------------------------
+    //  Receivers
+    // -------------------------------------------------------------------------
+
     @Suppress("DEPRECATION")
     private fun registerReceivers() {
+        // USB device attach / detach
         usbDeviceReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 val action = intent?.action
@@ -135,34 +134,7 @@ class FnLockService : Service() {
             registerReceiver(usbDeviceReceiver, deviceFilter)
         }
 
-        permissionReceiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == ACTION_USB_PERMISSION) {
-                    synchronized(this) {
-                        val dev: UsbDevice? =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                            } else {
-                                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                            }
-                        dev?.let {
-                            if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false) &&
-                                HidCommandHelper.isK400Plus(it)
-                            ) {
-                                sendCommandToDevice(it)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        val permFilter = IntentFilter(ACTION_USB_PERMISSION)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(permissionReceiver, permFilter, RECEIVER_EXPORTED)
-        } else {
-            registerReceiver(permissionReceiver, permFilter)
-        }
-
+        // Toggle action from notification
         toggleReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action == ACTION_TOGGLE) {
@@ -187,19 +159,17 @@ class FnLockService : Service() {
         latestUsbDevice = device
 
         if (usbManager.hasPermission(device)) {
-            sendCommandToDevice(device) // this calls showFeedback which updates the notification
+            sendCommandToDevice(device)
         } else {
             Log.d(TAG, "No USB permission — requesting")
             requestPermission(device)
-            updateNotification() // only update here since requestPermission doesn't show feedback
+            updateNotification()
         }
     }
 
     private fun handleDeviceDetached() {
         Log.d(TAG, "K400+ detached — stopping service")
         latestUsbDevice = null
-        // Stop the service so the notification disappears. State is already saved
-        // in SharedPreferences, so it will be re-sent on the next plug-in.
         stopSelf()
     }
 
@@ -209,21 +179,16 @@ class FnLockService : Service() {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-        // CRITICAL: include the device in the intent so the receiver can
-        // extract it when the permission grant broadcast fires.
-        val permissionIntent = Intent(ACTION_USB_PERMISSION).apply {
+        val permissionIntent = Intent(UsbPermissionReceiver.ACTION_USB_PERMISSION).apply {
             putExtra(UsbManager.EXTRA_DEVICE, device)
             setPackage(packageName)
         }
-        permissionPendingIntent =
-            PendingIntent.getBroadcast(this, 0, permissionIntent, flags)
-        usbManager.requestPermission(device, permissionPendingIntent)
+        val pendingIntent = PendingIntent.getBroadcast(this, 0, permissionIntent, flags)
+        usbManager.requestPermission(device, pendingIntent)
     }
 
     /**
      * Reads the persisted preference and sends the corresponding HID command.
-     * mediaKeysEnabled=true → Media keys default (COMMAND_MEDIA_DEFAULT)
-     * mediaKeysEnabled=false → F-keys default (COMMAND_FKEYS_DEFAULT)
      */
     private fun sendCommandToDevice(device: UsbDevice) {
         val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
@@ -250,12 +215,6 @@ class FnLockService : Service() {
         }
     }
 
-    /**
-     * Flips the persisted preference and, if a device is connected, sends the
-     * new command. Called when the user taps the notification toggle.
-     * Uses .commit() (synchronous) to guarantee the state is persisted even if
-     * the process is killed immediately after.
-     */
     private fun flipPreferenceAndSend() {
         val current = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val newVal = !current
@@ -263,7 +222,6 @@ class FnLockService : Service() {
         val commandName = if (newVal) "Media keys mode" else "F-keys mode"
         Log.d(TAG, "Toggled preference: $current -> $newVal")
 
-        // If device connected (and permission granted), send immediately
         latestUsbDevice?.let { dev ->
             if (usbManager.hasPermission(dev)) {
                 sendCommandToDevice(dev)
@@ -271,7 +229,6 @@ class FnLockService : Service() {
                 showFeedback("Fn-Lock: permission needed")
             }
         } ?: run {
-            // No device connected — still save preference for next plug-in
             showFeedback("Fn-Lock set to $commandName")
         }
     }
@@ -279,6 +236,7 @@ class FnLockService : Service() {
     // -------------------------------------------------------------------------
     //  Notification
     // -------------------------------------------------------------------------
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -301,11 +259,11 @@ class FnLockService : Service() {
             nm.createNotificationChannel(feedbackChannel)
         }
     }
+
     private fun buildNotification(): Notification {
         val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val deviceConnected = latestUsbDevice != null
 
-        // Show the CURRENT state clearly
         val stateText = if (mediaKeysEnabled) "Media keys are default" else "F-keys are default"
         val connectionText = if (deviceConnected) "K400+ connected" else "K400+ not connected"
 
@@ -317,7 +275,6 @@ class FnLockService : Service() {
         }
         val togglePendingIntent = PendingIntent.getBroadcast(this, 1, toggleIntent, toggleFlags)
 
-        // Label shows what the toggle WILL switch to
         val toggleLabel = if (mediaKeysEnabled) "Switch to F-keys" else "Switch to Media"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -336,19 +293,11 @@ class FnLockService : Service() {
         nm.notify(NOTIFICATION_ID, buildNotification())
     }
 
-    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-
-    /**
-     * Briefly shows feedback in the notification text, then reverts to the
-     * standard state display. More reliable than Toast on Android 12+ where
-     * background toasts are suppressed.
-     */
     private fun showFeedback(message: String) {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val stateText = if (mediaKeysEnabled) "Media keys are default" else "F-keys are default"
 
-        // Show heads-up notification via high-importance feedback channel
         val feedbackNotification = NotificationCompat.Builder(this, CHANNEL_FEEDBACK_ID)
             .setSmallIcon(R.drawable.ic_keyboard_settings)
             .setContentTitle(message)
@@ -359,13 +308,11 @@ class FnLockService : Service() {
             .build()
         nm.notify(NOTIFICATION_FEEDBACK_ID, feedbackNotification)
 
-        // Auto-dismiss the feedback notification after 3 seconds
         handler.postDelayed({ nm.cancel(NOTIFICATION_FEEDBACK_ID) }, 3000)
 
-        // Also try toast as backup (works on most foreground services)
+        // Toast backup
         handler.post {
             android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
-
 }

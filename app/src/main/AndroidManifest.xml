@@ -31,6 +31,14 @@
                 android:resource="@xml/usb_device_filter" />
         </activity>
 
+        <receiver
+            android:name="com.johnnyasantos.fnswitcher.UsbPermissionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.johnnyasantos.fnswitcher.USB_PERMISSION" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name="com.johnnyasantos.fnswitcher.FnLockService"
             android:exported="false"
