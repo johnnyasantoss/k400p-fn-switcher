@@ -99,10 +99,16 @@ kotlinx.* imports         # Kotlin extensions
 ## Architecture
 
 - **Single-activity** application with Jetpack Compose UI
-- **SharedPreferences** for persisting user's Fn-lock preference
-- **BroadcastReceiver** listens for `USB_DEVICE_ATTACHED/DETACHED` intents
+- **SharedPreferences** for persisting user's Fn-lock preference (`fnLockState` boolean)
+- **Foreground service** (`FnLockService`) survives Activity death — plugging in the
+  dongle while the app is not in foreground still triggers the HID command send
+- **Persistent notification** with a toggle action lets user flip Fn-lock without
+  opening the full app
+- **BroadcastReceiver** (in both Activity and Service) listens for
+  `USB_DEVICE_ATTACHED/DETACHED` intents
 - **UI toggle** serves as both preference configuration and manual trigger
-
+- `launchMode="singleTop"` on MainActivity so `onNewIntent` fires on re-launch from
+  USB device attach (avoids duplicate activity instances)
 ## USB/HID Technical Details (from h8man/k400p-fn-lock-win)
 
 ### Device Identification
@@ -181,3 +187,10 @@ Managed via `gradle/libs.versions.toml` (version catalog):
 3. The HID interface must be claimed before sending commands
 4. Always release the interface and close the connection when done
 5. Check `hasPermission()` before attempting to open device
+6. `FnLockService` (foreground service) handles USB communication — Activity only
+   launches the service; the service owns permission requests, HID command sends,
+   and the persistent notification toggle
+7. Persistent state (`fnLockState` in SharedPreferences) is read by the service
+   on device attach and by the notification toggle — survives unplug/plug cycles
+8. The notification toggle broadcasts `ACTION_TOGGLE` which the service receives
+   and flips the preference + re-sends the command
