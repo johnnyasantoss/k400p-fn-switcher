@@ -8,9 +8,27 @@ This application provides a "set and forget" utility for Android users of the Lo
 
 ## How It Works
 
-The app uses Android's USB Host API to communicate directly with the keyboard's Unifying wireless dongle. It listens for USB device connection events and sends a specially crafted HID report to set the Fn-lock state based on your saved preference.
+When you plug in the K400+ Unifying receiver, the app automatically launches in the background, sends a HID command to set the keyboard to your preferred mode, and shows a persistent notification with a toggle to switch modes on the fly.
 
 The HID report data and logic are based on the reverse-engineering work by [h8man/k400p-fn-lock-win](https://github.com/h8man/k400p-fn-lock-win).
+
+### First-time setup (required)
+
+**You must open the app manually at least once after installing.** This grants the USB device permission that Android requires for the app to communicate with the keyboard. Without this step, the auto-launch on plug-in will not work.
+
+1. Install the app
+2. **Open the app** (tap the icon) — Android will ask for USB device permission
+3. Grant the permission
+4. Done — from now on, plugging in the dongle will auto-set the keyboard mode
+
+If you force-stop the app (via Settings or a task killer), you'll need to open it once again to re-enable auto-launch.
+
+### Usage
+
+- **Plug in** the Unifying receiver → keyboard is set to your saved mode automatically
+- **Unplug** → the notification disappears
+- **Toggle** via the persistent notification action button to switch between F-keys and Media keys
+- **Toggle** via the app UI to set the default mode for next plug-in
 
 ## Building from Source
 
@@ -47,9 +65,19 @@ The HID report data and logic are based on the reverse-engineering work by [h8ma
 ## Architecture
 
 - **Single-activity** app with Jetpack Compose UI
-- **SharedPreferences** for persisting Fn-lock preference
-- **BroadcastReceiver** for USB device attach/detach events
-- **USB Host API** with `controlTransfer` for HID commands
+- **Foreground service** (`FnLockService`) survives activity death — handles USB communication, notification, and mode toggling
+- **Manifest-declared receiver** (`UsbPermissionReceiver`) catches USB permission grants and starts the service to send the command
+- **SharedPreferences** (`mediaKeysEnabled`) for persisting Fn-lock preference — saved synchronously with `.commit()` so it's never lost
+- **Persistent notification** with toggle action for switching modes without opening the app
+- **Retry logic** — sends the HID command twice (at 500ms and 2s) after plug-in to ensure the keyboard receives it
+- **USB Host API** with `controlTransfer` for HID commands on Interface 2 (class=3, subclass=0, protocol=0)
+
+### Key technical details
+
+- The K400+ cannot report its Fn-lock state back — the HID command is write-only. The app tracks the desired state locally and re-sends it on every plug-in.
+- The HID command uses `controlTransfer(0x21, 0x09, 0x0210, interfaceId, 7BytesWithReportID, 7, 5000)` — the report ID must be included in the data buffer (unlike Linux hidraw which strips it).
+- Android does not expose USB usage page/usage, so the app tries all HID interfaces (class=3) until one accepts the command.
+- The foreground service uses `dataSync` type (not `connectedDevice`) because `connectedDevice` requires USB permission at FGS start, which fails on cold start.
 
 ## License
 
