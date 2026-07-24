@@ -42,7 +42,9 @@ class FnLockService : Service() {
     companion object {
         private const val TAG = "FnLockService"
         private const val CHANNEL_ID = "FnLockPersistentChannel"
+        private const val CHANNEL_FEEDBACK_ID = "FnLockFeedbackChannel"
         private const val NOTIFICATION_ID = 42
+        private const val NOTIFICATION_FEEDBACK_ID = 43
         private const val ACTION_USB_PERMISSION = "com.johnnyasantos.fnswitcher.USB_PERMISSION"
         private const val ACTION_TOGGLE = "com.johnnyasantos.fnswitcher.TOGGLE"
         const val ACTION_START = "com.johnnyasantos.fnswitcher.START_SERVICE"
@@ -277,22 +279,28 @@ class FnLockService : Service() {
     // -------------------------------------------------------------------------
     //  Notification
     // -------------------------------------------------------------------------
-
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val mainChannel = NotificationChannel(
                 CHANNEL_ID,
                 "Fn Lock Control",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Quick toggle for K400+ Fn-lock"
+                description = "Persistent toggle for K400+ Fn-lock"
                 setShowBadge(false)
             }
-            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
+            nm.createNotificationChannel(mainChannel)
+            val feedbackChannel = NotificationChannel(
+                CHANNEL_FEEDBACK_ID,
+                "Fn Lock Status",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Confirmation when Fn-Lock mode changes"
+            }
+            nm.createNotificationChannel(feedbackChannel)
         }
     }
-
     private fun buildNotification(): Notification {
         val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val deviceConnected = latestUsbDevice != null
@@ -340,19 +348,24 @@ class FnLockService : Service() {
         val mediaKeysEnabled = prefs.getBoolean(PREF_MEDIA_KEYS_ENABLED, false)
         val stateText = if (mediaKeysEnabled) "Media keys are default" else "F-keys are default"
 
-        // Show feedback message
-        val feedbackNotification = NotificationCompat.Builder(this, CHANNEL_ID)
+        // Show heads-up notification via high-importance feedback channel
+        val feedbackNotification = NotificationCompat.Builder(this, CHANNEL_FEEDBACK_ID)
             .setSmallIcon(R.drawable.ic_keyboard_settings)
             .setContentTitle(message)
             .setContentText("Fn-Lock: $stateText")
-            .setOngoing(true)
+            .setAutoCancel(true)
             .setOnlyAlertOnce(false)
-            .setPriority(NotificationCompat.PRIORITY_HIGH) // heads-up for visibility
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
-        nm.notify(NOTIFICATION_ID, feedbackNotification)
+        nm.notify(NOTIFICATION_FEEDBACK_ID, feedbackNotification)
 
-        // Revert to standard notification after 2 seconds
-        handler.postDelayed({ updateNotification() }, 2000)
+        // Auto-dismiss the feedback notification after 3 seconds
+        handler.postDelayed({ nm.cancel(NOTIFICATION_FEEDBACK_ID) }, 3000)
+
+        // Also try toast as backup (works on most foreground services)
+        handler.post {
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
 }
