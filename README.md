@@ -4,7 +4,7 @@ A simple Android application to automatically set the Fn-lock state on a Logitec
 
 ## Introduction
 
-This application provides a "set and forget" utility for Android users of the Logitech K400+ keyboard. By default, the top row of keys functions as special media keys. While Logitech provides a utility for Windows and macOS to switch these to standard F1-F12 keys, no such tool exists for Android. This app fills that gap.
+This application provides a "set and forget" utility for Android users of the Logitech K400+ keyboard. By default, the top row of keys functions as special media keys. While Logitech provides a utility for Windows and macOS to switch these to standard F1-F12 keys, no such tool exists for Android.
 
 ## How It Works
 
