@@ -74,7 +74,14 @@ class FnLockService : Service() {
             @Suppress("DEPRECATION")
             intent?.getParcelableExtra(EXTRA_DEVICE)
         }
-        device?.let { handleDeviceAttached(it) }
+
+        device?.let {
+            handleDeviceAttached(it)
+        } ?: run {
+            // No device in intent — scan for a connected K400+ (cold start synthetic launch)
+            val found = usbManager.deviceList.values.firstOrNull { HidCommandHelper.isK400Plus(it) }
+            found?.let { handleDeviceAttached(it) }
+        }
 
         return START_NOT_STICKY
     }
@@ -204,8 +211,14 @@ class FnLockService : Service() {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
+        // CRITICAL: include the device in the intent so the receiver can
+        // extract it when the permission grant broadcast fires.
+        val permissionIntent = Intent(ACTION_USB_PERMISSION).apply {
+            putExtra(UsbManager.EXTRA_DEVICE, device)
+            setPackage(packageName)
+        }
         permissionPendingIntent =
-            PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION), flags)
+            PendingIntent.getBroadcast(this, 0, permissionIntent, flags)
         usbManager.requestPermission(device, permissionPendingIntent)
     }
 

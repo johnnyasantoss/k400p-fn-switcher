@@ -24,17 +24,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
-
-        <!-- Invisible intermediary launched by USB_DEVICE_ATTACHED. Starts the
-             foreground service and finishes after the service enters foreground. -->
-        <activity
-            android:name="com.johnnyasantos.fnswitcher.UsbAttachActivity"
-            android:exported="true"
-            android:theme="@style/Theme.FNSwitcher.Transparent"
-            android:excludeFromRecents="true"
-            android:taskAffinity=""
-            android:launchMode="singleInstance">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>

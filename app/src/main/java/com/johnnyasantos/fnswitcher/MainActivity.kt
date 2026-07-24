@@ -2,6 +2,7 @@ package com.johnnyasantos.fnswitcher
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -28,6 +29,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -54,16 +57,35 @@ class MainActivity : ComponentActivity() {
     private lateinit var usbManager: UsbManager
     private lateinit var sharedPreferences: SharedPreferences
     private var usbDeviceStateReceiver: BroadcastReceiver? = null
+    private var permissionPendingIntent: PendingIntent? = null
+
+    companion object {
+        private const val TAG = "MainActivity"
+        private const val ACTION_USB_PERMISSION = "com.johnnyasantos.fnswitcher.USB_PERMISSION"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Log.d("FnSwitcher", "onCreate: Activity created.")
+        Log.d(TAG, "onCreate: Activity created. action=${intent?.action}")
         sharedPreferences = getSharedPreferences("FnLockPrefs", MODE_PRIVATE)
         usbManager = getSystemService(USB_SERVICE) as UsbManager
 
+        // If launched from USB_DEVICE_ATTACHED, start the service and close — no UI shown.
+        // Always start the service (even if permission pending) so its receiver can handle
+        // the permission grant and send the command on cold start.
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            Log.d(TAG, "Launched from USB_DEVICE_ATTACHED — starting service in background")
+            requestNotificationPermission()
+            val device = extractUsbDevice(intent)
+                ?: usbManager.deviceList.values.firstOrNull { HidCommandHelper.isK400Plus(it) }
+            device?.let { startServiceWithDevice(it) }
+            finish()
+            return
+        }
+
         setContent {
             FnLockApp(sharedPreferences = sharedPreferences) { checked ->
-                sharedPreferences.edit { putBoolean("fnLockState", checked) }
+                sharedPreferences.edit().putBoolean("mediaKeysEnabled", checked).commit()
                 val targetDevice = findTargetDevice()
                 if (targetDevice != null && usbManager.hasPermission(targetDevice)) {
                     startServiceWithDevice(targetDevice)
@@ -76,8 +98,15 @@ class MainActivity : ComponentActivity() {
         checkForConnectedDevice()
     }
 
-
-
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            Log.d(TAG, "onNewIntent: USB_DEVICE_ATTACHED, starting service")
+            val device = extractUsbDevice(intent)
+                ?: usbManager.deviceList.values.firstOrNull { HidCommandHelper.isK400Plus(it) }
+            device?.let { startServiceWithDevice(it) }
+        }
+    }
 
     /**
      * Extracts the UsbDevice from a USB-related intent, or null if not present / not K400+.
@@ -129,10 +158,10 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun handleUsbDeviceStateChange(intent: Intent?) {
         val action = intent?.action
-        Log.d("FnSwitcher", "usbDeviceStateReceiver: Action: $action")
+        Log.d(TAG, "usbDeviceStateReceiver: Action: $action")
         if (action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             extractUsbDevice(intent)?.let {
-                Log.d("FnSwitcher", "K400+ attached, starting service")
+                Log.d(TAG, "K400+ attached, starting service")
                 startServiceWithDevice(it)
             }
         }
@@ -145,17 +174,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkForConnectedDevice() {
-        Log.d("FnSwitcher", "Checking for currently connected K400+ devices...")
+        Log.d(TAG, "Checking for currently connected K400+ devices...")
         val targetDevice = findTargetDevice()
         targetDevice?.let { device ->
-            Log.d("FnSwitcher", "Found K400+ device: ${device.deviceName}")
+            Log.d(TAG, "Found K400+ device: ${device.deviceName}")
             if (!usbManager.hasPermission(device)) {
-                Log.d("FnSwitcher", "Device found but no permission. Starting service to request...")
+                Log.d(TAG, "Device found but no permission. Starting service to request...")
                 startServiceWithDevice(device)
             } else {
-                Log.d("FnSwitcher", "Device found, permission already granted.")
+                Log.d(TAG, "Device found, permission already granted.")
             }
-        } ?: Log.d("FnSwitcher", "No K400+ device found connected on startup.")
+        } ?: Log.d(TAG, "No K400+ device found connected on startup.")
     }
 
     private fun requestNotificationPermission() {
@@ -165,14 +194,14 @@ class MainActivity : ComponentActivity() {
                     Manifest.permission.POST_NOTIFICATIONS
                 ) != PackageManager.PERMISSION_GRANTED
             ) {
-                Log.d("FnSwitcher", "Requesting POST_NOTIFICATIONS permission.")
+                Log.d(TAG, "Requesting POST_NOTIFICATIONS permission.")
                 ActivityCompat.requestPermissions(
                     this,
                     arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                     101
                 )
             } else {
-                Log.d("FnSwitcher", "POST_NOTIFICATIONS permission already granted.")
+                Log.d(TAG, "POST_NOTIFICATIONS permission already granted.")
             }
         }
     }
@@ -186,9 +215,9 @@ class MainActivity : ComponentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 101) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                Log.d("FnSwitcher", "POST_NOTIFICATIONS permission granted by user.")
+                Log.d(TAG, "POST_NOTIFICATIONS permission granted by user.")
             } else {
-                Log.d("FnSwitcher", "POST_NOTIFICATIONS permission denied by user.")
+                Log.d(TAG, "POST_NOTIFICATIONS permission denied by user.")
                 Toast.makeText(
                     this,
                     "Notifications disabled. Fn-Lock status updates won't be shown.",
@@ -200,18 +229,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        Log.d("FnSwitcher", "onResume: (Re)Checking for devices and ensuring permissions.")
+        Log.d(TAG, "onResume: (Re)Checking for devices and ensuring permissions.")
         checkForConnectedDevice()
     }
 
     override fun onPause() {
         super.onPause()
-        Log.d("FnSwitcher", "onPause.")
+        Log.d(TAG, "onPause.")
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        Log.d("FnSwitcher", "onDestroy: Unregistering receivers.")
+        Log.d(TAG, "onDestroy: Unregistering receivers.")
+        permissionPendingIntent?.cancel()
         usbDeviceStateReceiver?.let { unregisterReceiver(it) }
     }
 }
